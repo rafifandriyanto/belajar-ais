@@ -5,6 +5,13 @@ import { escapeHtml, fmtCoord } from './util.js';
 const MAP_CENTER = [-7.185, 112.738];
 const MAP_ZOOM = 13;
 
+function roundScaleNum(num) {
+  const pow10 = 10 ** Math.floor(Math.log10(num));
+  let d = num / pow10;
+  d = d >= 10 ? 10 : d >= 5 ? 5 : d >= 3 ? 3 : d >= 2 ? 2 : 1;
+  return pow10 * d;
+}
+
 export function initMap() {
   const map = L.map('map', {
     center: MAP_CENTER,
@@ -25,20 +32,65 @@ export function initMap() {
     { attribution: '&copy; <a href="https://www.esri.com/">Esri</a>', maxZoom: 18 },
   );
 
-  L.control.layers({ 'Peta Standar (OSM)': tileOSM, 'Citra Satelit': tileSat }, null, {
-    position: 'bottomleft',
-  }).addTo(map);
+  const portsLayer = L.layerGroup().addTo(map);
+  const trailLayer = L.layerGroup().addTo(map);
+
+  const legendEl = document.getElementById('legend');
+  if (legendEl) {
+    L.DomEvent.disableClickPropagation(legendEl);
+    L.DomEvent.disableScrollPropagation(legendEl);
+    const LegendControl = L.Control.extend({ onAdd: () => legendEl });
+    new LegendControl({ position: 'bottomleft' }).addTo(map);
+  }
+
+  L.control.layers(
+    { 'Peta Standar (OSM)': tileOSM, 'Citra Satelit': tileSat },
+    { 'Pelabuhan / Terminal': portsLayer, 'Jejak Kapal': trailLayer },
+    { position: 'bottomleft' },
+  ).addTo(map);
 
   // Strip status konsol: koordinat kursor, zoom, jam UTC, datum
-  const statusEl = L.DomUtil.create('div', 'map-status');
+  const statusEl = L.DomUtil.create('div', 'flex items-center gap-2 rounded bg-slate-900/80 px-2 py-1 font-mono text-xs text-slate-200');
   statusEl.innerHTML = `
-    <span>POS <b data-el="pos">--</b></span><span class="sep">|</span>
-    <span>Z <b data-el="zoom">${MAP_ZOOM}</b></span><span class="sep">|</span>
-    <span><b data-el="clock">--:--:--</b> UTC</span><span class="sep">|</span>
+    <span>POS <b data-el="pos">--</b></span><span class="text-slate-500">|</span>
+    <span>Z <b data-el="zoom">${MAP_ZOOM}</b></span><span class="text-slate-500">|</span>
+    <span><b data-el="clock">--:--:--</b> UTC</span><span class="text-slate-500">|</span>
     <span>WGS-84</span>`;
   L.DomEvent.disableClickPropagation(statusEl);
   const StatusControl = L.Control.extend({ onAdd: () => statusEl });
   new StatusControl({ position: 'bottomright' }).addTo(map);
+
+  // Skala jarak peta (metrik + mil laut) di atas strip status
+  const scaleEl = L.DomUtil.create('div', 'map-scale');
+  scaleEl.setAttribute('aria-label', 'Skala jarak peta');
+  scaleEl.innerHTML = `
+    <div class="map-scale-row"><span data-el="metricLabel"></span><div class="map-scale-bar" data-el="metricBar"></div></div>
+    <div class="map-scale-row"><span data-el="nmLabel"></span><div class="map-scale-bar" data-el="nmBar"></div></div>`;
+  L.DomEvent.disableClickPropagation(scaleEl);
+  const ScaleControl = L.Control.extend({ onAdd: () => scaleEl });
+  new ScaleControl({ position: 'bottomright' }).addTo(map);
+
+  const metricLabel = scaleEl.querySelector('[data-el="metricLabel"]');
+  const metricBar = scaleEl.querySelector('[data-el="metricBar"]');
+  const nmLabel = scaleEl.querySelector('[data-el="nmLabel"]');
+  const nmBar = scaleEl.querySelector('[data-el="nmBar"]');
+  const updateScale = () => {
+    const y = map.getSize().y / 2;
+    const maxMeters = map.distance(
+      map.containerPointToLatLng([0, y]),
+      map.containerPointToLatLng([96, y]),
+    );
+    if (!maxMeters || !Number.isFinite(maxMeters)) return;
+    const meters = roundScaleNum(maxMeters);
+    metricBar.style.width = `${Math.round(96 * (meters / maxMeters))}px`;
+    metricLabel.textContent = meters >= 1000 ? `${meters / 1000} km` : `${meters} m`;
+    const maxNm = maxMeters / 1852;
+    const nm = roundScaleNum(maxNm);
+    nmBar.style.width = `${Math.round(96 * (nm / maxNm))}px`;
+    nmLabel.textContent = `${Number(nm.toPrecision(2))} nm`;
+  };
+  updateScale();
+  map.on('zoomend moveend resize', updateScale);
 
   const posEl = statusEl.querySelector('[data-el="pos"]');
   const zoomEl = statusEl.querySelector('[data-el="zoom"]');
@@ -60,7 +112,7 @@ export function initMap() {
       const res = await fetch('/api/ports');
       if (!res.ok) return;
       const json = await res.json();
-      const layer = L.layerGroup().addTo(map);
+      portsLayer.clearLayers();
 
       for (const port of json.data || []) {
         const lat = parseFloat(port.lat);
@@ -89,12 +141,12 @@ export function initMap() {
             <div class="popup-row"><span class="popup-row-label">Latitude</span><span class="popup-row-value">${fmtCoord(lat)}°</span></div>
             <div class="popup-row"><span class="popup-row-label">Longitude</span><span class="popup-row-value">${fmtCoord(lon)}°</span></div>
           `)
-          .addTo(layer);
+          .addTo(portsLayer);
       }
     } catch (err) {
       console.warn('Gagal memuat pelabuhan:', err);
     }
   }
 
-  return { map, setDark, loadPorts };
+  return { map, setDark, loadPorts, trailLayer };
 }
