@@ -100,15 +100,57 @@ function buildShipSVG(type, heading, mmsi) {
 </svg>`;
 }
 
-export function createFleet(map, { onSelect, favorites, onToggleFav }) {
+export function createFleet(map, { onSelect, favorites, onToggleFav, trailLayer = map }) {
   const markers = new Map(); // mmsi → {marker, trail, history, data, row, els}
   const activeFilters = new Set(ALL_TYPES);
   let selected = null;
   let selRing = null; // lingkaran aksen penanda kapal terpilih di peta
+  let routeLayer = null; // garis rute rencana + waypoint kapal terpilih
+  let routeVisible = false;
+  let drawnRouteKey = '';
   let fitted = false;
   let query = '';
   let favFilter = false;
   let kbdIndex = -1;
+
+  const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3fd8c7';
+
+  function clearRoute() {
+    if (routeLayer) {
+      map.removeLayer(routeLayer);
+      routeLayer = null;
+    }
+    drawnRouteKey = '';
+  }
+
+  function drawRoute(ship) {
+    if (!routeVisible || !ship || !Array.isArray(ship.route) || ship.route.length < 2) {
+      clearRoute();
+      return;
+    }
+    const obj = markers.get(ship.mmsi);
+    if (!obj || !map.hasLayer(obj.marker)) {
+      clearRoute();
+      return;
+    }
+    const key = `${ship.mmsi}:${JSON.stringify(ship.route)}`;
+    if (routeLayer && drawnRouteKey === key) return;
+    clearRoute();
+    const c = accent();
+    const group = L.layerGroup().addTo(map);
+    L.polyline(ship.route, {
+      color: c, weight: 1.5, opacity: 0.75, dashArray: '6 5',
+      interactive: false, className: 'planned-route',
+    }).addTo(group);
+    for (const pt of ship.route) {
+      L.circleMarker(pt, {
+        radius: 3.5, color: c, weight: 1.5, opacity: 0.9,
+        fillColor: c, fillOpacity: 0.9, interactive: false, className: 'planned-waypoint',
+      }).addTo(group);
+    }
+    routeLayer = group;
+    drawnRouteKey = key;
+  }
 
   const listEl = document.getElementById('shipList');
   const emptyEl = document.createElement('div');
@@ -203,15 +245,18 @@ export function createFleet(map, { onSelect, favorites, onToggleFav }) {
   function setVisible(obj, visible) {
     if (visible) {
       if (!map.hasLayer(obj.marker)) obj.marker.addTo(map);
-      if (obj.history.length >= 2 && !map.hasLayer(obj.trail)) obj.trail.addTo(map);
+      if (obj.history.length >= 2 && !trailLayer.hasLayer(obj.trail)) obj.trail.addTo(trailLayer);
       obj.row.classList.remove('hidden');
     } else {
       if (map.hasLayer(obj.marker)) map.removeLayer(obj.marker);
-      if (map.hasLayer(obj.trail)) map.removeLayer(obj.trail);
+      if (trailLayer.hasLayer(obj.trail)) trailLayer.removeLayer(obj.trail);
       obj.row.classList.add('hidden');
-      if (obj.data.mmsi === selected && selRing) {
-        map.removeLayer(selRing);
-        selRing = null;
+      if (obj.data.mmsi === selected) {
+        if (selRing) {
+          map.removeLayer(selRing);
+          selRing = null;
+        }
+        clearRoute();
       }
     }
   }
@@ -290,18 +335,20 @@ export function createFleet(map, { onSelect, favorites, onToggleFav }) {
         if (ship.mmsi === selected && selRing) selRing.setLatLng([ship.lat, ship.lon]);
       }
       setVisible(obj, visible);
+      if (visible && ship.mmsi === selected && routeVisible) drawRoute(ship);
     }
 
     // Kapal yang hilang dari feed (tidak terjadi di simulasi ini, tapi aman)
     for (const [mmsi, obj] of markers) {
       if (!seen.has(mmsi)) {
         map.removeLayer(obj.marker);
-        map.removeLayer(obj.trail);
+        trailLayer.removeLayer(obj.trail);
         obj.row.remove();
         markers.delete(mmsi);
         if (mmsi === selected) {
           selected = null;
           if (selRing) { map.removeLayer(selRing); selRing = null; }
+          clearRoute();
         }
       }
     }
@@ -333,14 +380,24 @@ export function createFleet(map, { onSelect, favorites, onToggleFav }) {
     if (obj && map.hasLayer(obj.marker)) {
       selRing = L.circleMarker(obj.marker.getLatLng(), {
         radius: 18,
-        color: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3fd8c7',
+        color: accent(),
         weight: 1.5, opacity: 0.9,
         fill: false, dashArray: '3 3', interactive: false,
         className: 'sel-ring',
       }).addTo(map);
       map.panTo(obj.marker.getLatLng(), { animate: true, duration: 0.6 });
       obj.row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (routeVisible) drawRoute(obj.data);
+    } else {
+      clearRoute();
     }
+  }
+
+  function setRouteVisible(on) {
+    routeVisible = !!on;
+    if (!routeVisible) { clearRoute(); return; }
+    const obj = markers.get(selected);
+    if (obj) drawRoute(obj.data);
   }
 
   const getName = (mmsi) => markers.get(mmsi)?.data?.name || mmsi;
@@ -369,5 +426,5 @@ export function createFleet(map, { onSelect, favorites, onToggleFav }) {
     if (row) onSelect(row.dataset.mmsi);
   }
 
-  return { update, toggleFilter, setSelected, getName, getSelected, getShip, setSearch, setFavFilter, moveKbd, selectKbd, clearKbd };
+  return { update, toggleFilter, setSelected, setRouteVisible, getName, getSelected, getShip, setSearch, setFavFilter, moveKbd, selectKbd, clearKbd };
 }

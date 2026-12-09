@@ -12,7 +12,7 @@ import { createEditor } from './editor.js';
 import { connectSocket } from './socket.js';
 import { fmtClock } from './util.js';
 
-const { map, setDark, loadPorts } = initMap();
+const { map, setDark, loadPorts, trailLayer } = initMap();
 loadPorts();
 
 // Pastikan Leaflet tahu ukuran container setelah layout selesai & saat resize.
@@ -57,6 +57,7 @@ const history = createHistory(map, {
     // Mobile: drawer jadi bottom sheet dan menutup panel riwayat. Tutup drawer
     // saat riwayat dibuka supaya kontrol playback benar-benar terlihat.
     if (on && window.matchMedia('(max-width: 1023px)').matches && detail.isOpen()) detail.close();
+    fleet.setRouteVisible(!on && detail.isOpen());
   },
 });
 const favorites = createFavorites();
@@ -86,15 +87,18 @@ const detail = createDetail(document.querySelector('.main'), {
   },
   onError: (msg) => toast(msg),
   onClose: () => {
+    fleet.setRouteVisible(false);
     document.querySelectorAll('.ship-open[aria-expanded="true"]')
       .forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
   },
 });
 
 const fleet = createFleet(map, {
-  onSelect: (mmsi) => {
+  trailLayer,
+  onSelect: async (mmsi) => {
     fleet.setSelected(mmsi);
-    detail.open(mmsi);
+    const opened = await detail.open(mmsi);
+    fleet.setRouteVisible(opened && detail.isOpen() && fleet.getSelected() === mmsi && !history.isActive());
   },
   favorites,
   onToggleFav: (mmsi) => {
